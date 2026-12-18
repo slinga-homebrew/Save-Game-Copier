@@ -24,7 +24,7 @@
 #ifndef _SATISFIER_H
 #define _SATISFIER_H
 
-#include <STRING.H>
+#include <string.h>
 
 // typedefs
 typedef unsigned char uint8_t;

@@ -13,8 +13,7 @@ JO_COMPILE_WITH_MODEM_MODULE = 1
 JO_DEBUG = 0
 JO_NTSC = 1
 JO_COMPILE_USING_SGL = 1
-SRCS=main.c bup_header.c util.c backends/backend.c backends/saturn.c backends/satiator.c backends/cd.c backends/actionreplay.c backends/sat.c md5/md5.c backends/satiator/satiator.c backends/satiator/cd.c backends/mode.c backends/vcd_card.c backends/serial.c backends/modem.c
-LIBS=backends/mode/mode_intf.a
+SRCS=main.c bup_header.c util.c backends/backend.c backends/saturn.c backends/cd.c backends/actionreplay.c backends/sat.c md5/md5.c backends/vcd_card.c backends/serial.c backends/modem.c
 JO_ENGINE_SRC_DIR=../../jo_engine
 COMPILER_DIR=../../Compiler
 include $(COMPILER_DIR)/COMMON/jo_engine_makefile

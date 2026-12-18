@@ -158,7 +158,7 @@ int satiatorReadSaveFile(int backupDevice, char* filename, unsigned char* outBuf
     {
         unsigned int count;
 
-        count = MIN(outSize - bytesRead, S_MAXBUF);
+        count = JO_MIN(outSize - bytesRead, S_MAXBUF);
 
         // BUGBUG: fix this
         result = s_read(fd, outBuffer + bytesRead, count);
@@ -224,7 +224,7 @@ int satiatorWriteSaveFile(int backupDevice, char* filename, unsigned char* inBuf
     {
         unsigned int count;
 
-        count = MIN(inSize - bytesWritten, S_MAXBUF);
+        count = JO_MIN(inSize - bytesWritten, S_MAXBUF);
 
         // BUGBUG: fix this
         result = s_write(fd, inBuffer + bytesWritten, count);

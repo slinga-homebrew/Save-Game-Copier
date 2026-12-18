@@ -1,5 +1,6 @@
 #pragma once
 
+#include <stddef.h> // NULL (the SGL headers used to bring it in)
 #include <jo/jo.h>
 #include "md5/md5.h"
 
@@ -21,6 +22,9 @@ void __sgc_core_error(char *message, const char *function);
 // This function prototype is not in jo/malloc.h
 // Extend the heap
 void jo_add_memory_zone(unsigned char *ptr, const unsigned int size_in_bytes);
+
+// waits for one frame (replaces slSynch() of the SGL)
+void sgc_wait_vblank(void);
 
 // clears all the text on the screen
 void clearScreen(void);

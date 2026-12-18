@@ -1,7 +1,7 @@
 #pragma once
 
 #include <jo/jo.h>
-#include <STRING.H>
+#include <string.h>
 #include "../util.h"
 #include "../bup_header.h"
 

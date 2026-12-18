@@ -1,6 +1,10 @@
 #include "util.h"
 
-void jo_core_suspend(void);
+void sgc_core_suspend(void);
+
+// The engine's own frame wait (the old slSynch() of the SGL): the VDP1/VDP2 work of the frame,
+// the pads read, then the wait for the VBLANK. Not in a public header of the Jo Engine yet.
+void __jo_core_synch(void);
 
 char __sgc_last_error[JO_PRINTF_BUF_SIZE] = {0};
 
@@ -17,13 +21,20 @@ void __sgc_core_error(char *message, const char *function)
     jo_printf_with_color(0, 23, JO_COLOR_INDEX_Red, message);
     jo_set_printf_color_index(0);
     jo_printf(2, 27, "Press [START] to continue...");
-    jo_core_suspend();
+    sgc_core_suspend();
     jo_clear_screen();
 
     jo_vdp2_clear_bitmap_nbg1(JO_COLOR_Black);
 }
 
-void jo_core_suspend(void)
+// waits for one frame (replaces slSynch() of the SGL, removed from the Jo Engine)
+void sgc_wait_vblank(void)
+{
+    __jo_core_synch();
+}
+
+// waits until START is pressed (a copy of jo_core_suspend(), which the engine only has with JO_DEBUG)
+void sgc_core_suspend(void)
 {
     int         wait_cursor;
     int         frame;
@@ -52,13 +63,7 @@ void jo_core_suspend(void)
             JO_ZERO(frame);
         }
         #endif // JO_COMPILE_WITH_PRINTF_SUPPORT
-        #if JO_COMPILE_USING_SGL
-        slSynch();
-        #else
-        jo_input_update();
-        jo_wait_vblank_out();
-        jo_wait_vblank_in();
-        #endif
+        sgc_wait_vblank();
         if (jo_is_pad1_available() && (jo_is_pad1_key_down(JO_KEY_START)
             #ifdef JO_COMPILE_WITH_KEYBOARD_SUPPORT
             || (jo_keyboard_get_special_key() == JO_KEYBOARD_ENTER)

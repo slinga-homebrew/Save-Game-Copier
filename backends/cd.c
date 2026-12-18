@@ -18,8 +18,8 @@ bool cdIsBackupDeviceAvailable(int backupDevice)
 int cdListSaveFiles(int backupDevice, PSAVES saves, unsigned int numSaves)
 {
     unsigned int count = 0;
-    GfsHn gfs = 0;
     char* sub_dir = SAVES_DIRECTORY;
+    jo_fs_dir_entry_info entry = {0};
     BUP_HEADER bupHeader = {0};
 
     if(backupDevice != CdMemoryBackup)
@@ -30,7 +30,7 @@ int cdListSaveFiles(int backupDevice, PSAVES saves, unsigned int numSaves)
     // check if we already cached the cd dir for faster perf
     if(g_CachedSaveFilesCount > 0)
     {
-        count = MIN(numSaves, g_CachedSaveFilesCount);
+        count = JO_MIN(numSaves, g_CachedSaveFilesCount);
         memcpy(saves, g_CachedSaveFiles, count * sizeof(SAVES));
         return (int)count;
     }
@@ -46,22 +46,16 @@ int cdListSaveFiles(int backupDevice, PSAVES saves, unsigned int numSaves)
     jo_printf(2, 5, "Reading saves, please wait...");
 
     // loop through the files on the directory
-    for(unsigned int i = 0; i < numSaves; i++)
+    for(int i = 0; count < numSaves && jo_fs_get_dir_entry(i, &entry); i++)
     {
-        int numBytes = 0;
-        char* filename = NULL;
+        unsigned int numBytes = entry.size;
+        char* filename = entry.name;
 
-        gfs = GFS_Open(i+2);
-        if(gfs == NULL)
+        // skip ".", ".." and sub directories
+        if(entry.is_directory)
         {
-            break;
+            continue;
         }
-
-        // query the file size
-        GFS_GetFileInfo(gfs, NULL, NULL, (Sint32*)&numBytes, NULL);
-        GFS_Close(gfs);
-
-        filename = (char*)GFS_IdToName(i+2);
 
         if(filename && numBytes)
         {
@@ -99,7 +93,7 @@ int cdListSaveFiles(int backupDevice, PSAVES saves, unsigned int numSaves)
     jo_printf(2, 5, "                             ");
 
     // cache the cd results for faster perf
-    g_CachedSaveFilesCount = MIN((unsigned int)count, COUNTOF(g_CachedSaveFiles));
+    g_CachedSaveFilesCount = JO_MIN((unsigned int)count, COUNTOF(g_CachedSaveFiles));
     memcpy(g_CachedSaveFiles, saves, g_CachedSaveFilesCount * sizeof(SAVES));
 
     if (sub_dir != JO_NULL)

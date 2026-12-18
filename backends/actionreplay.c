@@ -206,7 +206,7 @@ int actionReplayWriteSaveFile(int backupDevice, char* filename, unsigned char* i
     {
         unsigned int count;
 
-        count = MIN(inSize - bytesWritten, S_MAXBUF);
+        count = JO_MIN(inSize - bytesWritten, S_MAXBUF);
 
         // BUGBUG: fix this
         result = s_write(fd, inBuffer + bytesWritten, count);

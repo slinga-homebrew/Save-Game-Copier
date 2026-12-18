@@ -1,13 +1,14 @@
+#include "modem.h"     // brings in jo/jo.h (and stdbool.h) first
 #include <jo/modem.h>
-#include "modem.h"
 
-#define CONNECT_DIAL_NUMBER   "199407"
-#define CONNECT_DIAL_TIMEOUT  180000000  /* ~60 seconds at 28.6MHz */
-#define MAX_SEND_ERRORS       0x400
-
-saturn_uart16550_t g_uart = {0};
+#define CONNECT_DIAL_NUMBER          "199407"
+#define CONNECT_DIAL_TIMEOUT_FRAMES  (60 * 60)  // ~60 seconds (NTSC)
+#define MAX_STALLED_FRAMES           (60 * 30)  // give up if nothing goes out for ~30 seconds
+#define RECV_DISCARD_SIZE            64
 
 static bool g_modem_initialized = false;
+static bool g_modem_connected = false;
+static int g_modem_present = -1; // -1: not checked yet
 
 static int connect_modem(void);
 
@@ -19,7 +20,19 @@ bool modemIsBackupDeviceAvailable(int backupDevice)
         return false;
     }
 
-    return modem_is_present();
+    // jo_modem_detect() blocks ~0.75s and restarts the modem (dropping any call),
+    // so check once and remember the answer
+    if(g_modem_connected == true)
+    {
+        return true;
+    }
+
+    if(g_modem_present < 0)
+    {
+        g_modem_present = jo_modem_detect() ? 1 : 0;
+    }
+
+    return g_modem_present == 1;
 }
 
 // List the remote saves
@@ -68,8 +81,8 @@ int modemReadSaveFile(int backupDevice, char* filename, unsigned char* outBuffer
 // Write the save
 int modemWriteSaveFile(int backupDevice, char* filename, unsigned char* saveData, unsigned int saveDataLen)
 {   
-    unsigned int bytesWritten = 0; 
-    int consecutiveErrors = 0;
+    unsigned int bytesWritten = 0;
+    int stalledFrames = 0;
     int result = 0;
 
     if(backupDevice != ModemBackup)
@@ -96,27 +109,57 @@ int modemWriteSaveFile(int backupDevice, char* filename, unsigned char* saveData
         return -2;
     }
     
+    // jo_modem_send() only queues the data: jo_modem_update() moves it to the modem, once per frame
     while(bytesWritten < saveDataLen)
-    {        
-        result = modem_send_bytes(&g_uart, &saveData[bytesWritten], sizeof(unsigned char));
-        if(result != 1)
+    {
+        int queued = jo_modem_send(&saveData[bytesWritten], (int)(saveDataLen - bytesWritten));
+        if(queued > 0)
         {
-            consecutiveErrors++;
-            // check if we had too many errors in a row
-            if(consecutiveErrors >= MAX_SEND_ERRORS)
-            {
-                sgc_core_error("modem send %d %d", result, bytesWritten);
-                return -3;
-            }
-            else
-            {
-                continue;
-            }
+            bytesWritten += (unsigned int)queued;
+            stalledFrames = 0;
+        }
+        else if(++stalledFrames >= MAX_STALLED_FRAMES)
+        {
+            sgc_core_error("modem send stalled %d", bytesWritten);
+            return -3;
         }
 
-        // reset error count after every successful send
-        consecutiveErrors = 0;
-        bytesWritten += 1;
+        jo_modem_update();
+        sgc_wait_vblank();
+
+        if(jo_modem_get_status() != JO_MODEM_STATUS_CONNECTED)
+        {
+            g_modem_connected = false;
+            sgc_core_error("modem lost %d %d", jo_modem_get_error(), bytesWritten);
+            return -4;
+        }
+    }
+
+    // wait for the queued bytes to go out
+    stalledFrames = 0;
+    while(jo_modem_send_pending() > 0)
+    {
+        int pending = jo_modem_send_pending();
+
+        jo_modem_update();
+        sgc_wait_vblank();
+
+        if(jo_modem_get_status() != JO_MODEM_STATUS_CONNECTED)
+        {
+            g_modem_connected = false;
+            sgc_core_error("modem lost %d", jo_modem_get_error());
+            return -5;
+        }
+
+        if(jo_modem_send_pending() < pending)
+        {
+            stalledFrames = 0;
+        }
+        else if(++stalledFrames >= MAX_STALLED_FRAMES)
+        {
+            sgc_core_error("modem flush stalled %d", jo_modem_send_pending());
+            return -6;
+        }
     }
 
     return 0;
@@ -144,53 +187,54 @@ int modemDeleteSaveFile(int backupDevice, char* filename)
 // initialize the modem link before using
 static int connect_modem(void)
 {
-    bool bResult = false;
-    int result = 0;
+    unsigned char discard[RECV_DISCARD_SIZE];
 
-    if(g_modem_initialized == true)
+    if(g_modem_connected == true && jo_modem_get_status() == JO_MODEM_STATUS_CONNECTED)
     {
         return 0;
     }
+    g_modem_connected = false;
 
-    bResult = modem_get_uart(&g_uart);
-    if(bResult == false)
+    if(g_modem_initialized == false)
     {
-        return -1;
-    }
-
-    for(unsigned int i = 0; i < MAX_SEND_ERRORS; i++)
-    {
-        slSynch();
-        result = modem_probe(&g_uart);
-        if(result == MODEM_OK)
+        // blocking, ~2 seconds
+        if(jo_modem_init() == false)
         {
-            break;
+            return -1;
         }
+        g_modem_initialized = true;
+        g_modem_present = 1;
     }
 
-    if(result != MODEM_OK)
+    if(jo_modem_get_status() != JO_MODEM_STATUS_IDLE)
     {
         return -2;
     }
 
-    slSynch();
-    result = modem_init(&g_uart);
-    if(result != MODEM_OK)
+    // the NetLink tunnel has no real dial tone, so dial without waiting for one
+    if(jo_modem_dial(CONNECT_DIAL_NUMBER, CONNECT_DIAL_TIMEOUT_FRAMES, true) == false)
     {
         return -3;
     }
 
-    slSynch();
-    result = modem_dial(&g_uart, CONNECT_DIAL_NUMBER, CONNECT_DIAL_TIMEOUT);
-    if(result != MODEM_CONNECT)
+    while(jo_modem_get_status() == JO_MODEM_STATUS_DIALING)
     {
-        sgc_core_error("dial error: %d", result);
-        return -4;
-    }    
+        jo_modem_update();
+        sgc_wait_vblank();
+    }
 
-    modem_flush_input(&g_uart);
-    
-    g_modem_initialized = true;
+    if(jo_modem_get_status() != JO_MODEM_STATUS_CONNECTED)
+    {
+        sgc_core_error("dial error: %d", jo_modem_get_error());
+        return -4;
+    }
+
+    // drop anything the other side sent before we start
+    while(jo_modem_recv(discard, sizeof(discard)) > 0)
+    {
+    }
+
+    g_modem_connected = true;
 
     return 0;
 }

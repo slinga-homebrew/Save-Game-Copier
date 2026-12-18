@@ -1,8 +1,12 @@
 #include "backend.h"
 #include "saturn.h"
 #include "actionreplay.h"
+#ifdef SGC_WITH_MODE
 #include "mode.h"
+#endif
+#ifdef SGC_WITH_SATIATOR
 #include "satiator.h"
+#endif
 #include "serial.h"
 #include "cd.h"
 #include "vcd_card.h"
@@ -22,10 +26,18 @@ bool isBackupDeviceAvailable(int backupDevice)
             return actionReplayIsBackupDeviceAvailable(backupDevice);
 
         case SatiatorBackup:
+#ifdef SGC_WITH_SATIATOR
             return satiatorIsBackupDeviceAvailable(backupDevice);
+#else
+            return false;
+#endif
 
         case MODEBackup:
+#ifdef SGC_WITH_MODE
             return modeIsBackupDeviceAvailable(backupDevice);
+#else
+            return false;
+#endif
 
         case CdMemoryBackup:
             return true; // always assume CD backups are available
@@ -98,10 +110,18 @@ int listSaveFiles(int backupDevice, PSAVES saves, unsigned int numSaves)
             return actionReplayListSaveFiles(backupDevice, saves, numSaves);
 
         case SatiatorBackup:
+#ifdef SGC_WITH_SATIATOR
             return satiatorListSaveFiles(backupDevice, saves, numSaves);
+#else
+            return -1;
+#endif
 
         case MODEBackup:
+#ifdef SGC_WITH_MODE
             return modeListSaveFiles(backupDevice, saves, numSaves);
+#else
+            return -1;
+#endif
 
         case CdMemoryBackup:
             return cdListSaveFiles(backupDevice, saves, numSaves);
@@ -137,10 +157,18 @@ int readSaveFile(int backupDevice, char* filename, unsigned char* outBuffer, uns
             return actionReplayReadSaveFile(backupDevice, filename, outBuffer, outSize);
 
         case SatiatorBackup:
+#ifdef SGC_WITH_SATIATOR
             return satiatorReadSaveFile(backupDevice, filename, outBuffer, outSize);
+#else
+            return -1;
+#endif
 
         case MODEBackup:
+#ifdef SGC_WITH_MODE
             return modeReadSaveFile(backupDevice, filename, outBuffer, outSize);
+#else
+            return -1;
+#endif
 
         case CdMemoryBackup:
             return cdReadSaveFile(backupDevice, filename, outBuffer, outSize);
@@ -173,10 +201,18 @@ int writeSaveFile(int backupDevice, char* filename, unsigned char* inBuffer, uns
             return saturnWriteSaveFile(backupDevice, filename, inBuffer, inSize);
 
         case SatiatorBackup:
+#ifdef SGC_WITH_SATIATOR
             return satiatorWriteSaveFile(backupDevice, filename, inBuffer, inSize);
+#else
+            return -1;
+#endif
 
         case MODEBackup:
+#ifdef SGC_WITH_MODE
             return modeWriteSaveFile(backupDevice, filename, inBuffer, inSize);
+#else
+            return -1;
+#endif
 
         case CdMemoryBackup:
             return -1;
@@ -207,10 +243,18 @@ int deleteSaveFile(int backupDevice, char* filename)
             return saturnDeleteSaveFile(backupDevice, filename);
 
         case SatiatorBackup:
+#ifdef SGC_WITH_SATIATOR
             return satiatorDeleteSaveFile(backupDevice, filename);
+#else
+            return -1;
+#endif
 
         case MODEBackup:
+#ifdef SGC_WITH_MODE
             return modeDeleteSaveFile(backupDevice, filename);
+#else
+            return -1;
+#endif
 
         case ActionReplayBackup:
             return actionReplayDeleteSaveFile(backupDevice, filename);

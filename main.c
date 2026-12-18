@@ -29,12 +29,14 @@
  */
 
 #include <jo/jo.h>
-#include "STDLIB.H"
-#include "STRING.H"
+#include <stdlib.h>
+#include <string.h>
 #include "main.h"
 #include "util.h"
 #include "backends/backend.h"
+#ifdef SGC_WITH_SATIATOR
 #include "backends/satiator.h" // needed for satiatorReboot()
+#endif
 
 GAME g_Game = {0};
 SAVES g_Saves[MAX_SAVES] = {0};
@@ -163,9 +165,13 @@ void queryBackupDevices(void)
         g_Game.deviceCartridgeMemoryBackup = true;
         g_Game.deviceExternalDeviceBackup = true;
         g_Game.deviceActionReplayBackup = true;
+#ifdef SGC_WITH_SATIATOR
         g_Game.deviceSatiatorBackup = true;
+#endif
         g_Game.deviceCdMemoryBackup = true;
+#ifdef SGC_WITH_MODE
         g_Game.deviceModeBackup = true;
+#endif
         g_Game.deviceVCDCardBackup = true;
         g_Game.deviceSerialBackup = true;
         g_Game.deviceModemBackup = true;
@@ -835,7 +841,9 @@ void main_input(void)
                 }
                 case MAIN_OPTION_EXIT_SATIATOR:
                 {
+#ifdef SGC_WITH_SATIATOR
                     satiatorReboot();
+#endif
                     return;
                 }
                 case MAIN_OPTION_REBOOT:
