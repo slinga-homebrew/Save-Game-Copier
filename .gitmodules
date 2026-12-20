@@ -1,0 +1,4 @@
+[submodule "libslinga"]
+	path = libslinga
+	url = https://github.com/slinga-homebrew/libslinga.git
+	branch = sgc4-dev
