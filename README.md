@@ -1,6 +1,8 @@
 # Save Game Copier (SGC)
 Copy Sega Saturn save game files to and/or from internal memory, cartridge memory, external devices (e.g. Sega Saturn [Floppy Disk Drive](https://segaretro.org/Saturn_Floppy_Drive)), Action Replay cart, Satiator, MODE, serial link, Netlink, Saturn Modem, and CD. Build with [Jo Engine](https://github.com/johannes-fetz/joengine) or download an ISO from [releases](https://github.com/slinga-homebrew/Save-Game-Copier/releases). One of the most useful features of SGC is to create a custom SGC ISO with your own save game files and copy them to your Saturn.  
 
+**MODE and Satiator users:** SGC 4.0 does not support MODE or Satiator yet. Please continue to use [SGC 3.6.18](https://github.com/slinga-homebrew/Save-Game-Copier/releases/tag/3.6.18).  
+
 Want to extract saves without special hardware? [Save Game Extractor](https://github.com/slinga-homebrew/Save-Game-Extractor) can copy saves over audio.  
 
 ## Screenshots
@@ -52,12 +54,16 @@ dd conv=notrunc if=sgc_original.iso of=sgc_modified.iso bs=1 count=32768
 2) If you are comfortable compiling SGC, you can also add saves at build time. Checkout SGC from source. Add your save game files (in a raw format) to cd/SATSAVES/ and recompile. Again read the instructions in "Save Game Format" so you have the correct type of file and filename. The newly built ISO will include your saves.
 
 ## Satiator Support
+Satiator is not supported in SGC 4.0 yet: use SGC 3.6.18. The notes below are for SGC 3.6.18.
+
 When using Satiator:
 * Make sure you upgrade to the latest firmware. There have been firmware fixes
 * Create a "SATSAVES" directory on the root of the drive. SGC is hardcoded to use that folder. Copy saves to and from that folder.
 * Saves must use the .BUP file extensions or they will not be visible. Filenames can be 11 characters + 3 more for the extension. 
 
 ## MODE Support
+MODE is not supported in SGC 4.0 yet: use SGC 3.6.18. The notes below are for SGC 3.6.18.
+
 When using MODE:
 * Ensure you are running firmware >= 1.04
 * Create a "SATSAVES" directory on the root of the SD card. SGC is hardcoded to use that folder and the SD card. HDD is not supported yet. 

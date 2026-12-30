@@ -33,10 +33,7 @@
 #include <string.h>
 #include "main.h"
 #include "util.h"
-#include "backends/backend.h"
-#ifdef SGC_WITH_SATIATOR
-#include "backends/satiator.h" // needed for satiatorReboot()
-#endif
+#include "backend.h"
 
 GAME g_Game = {0};
 SAVES g_Saves[MAX_SAVES] = {0};
@@ -89,6 +86,9 @@ void jo_main(void)
     // debug output
     //jo_core_add_callback(debugOutput_draw);
 
+    // libslinga must be initialized before the devices are queried
+    initBackupDevices();
+
     queryBackupDevices();
 
     // initial state
@@ -126,58 +126,79 @@ void abcStartHandler(void)
     return;
 }
 
-// verifies which backup devices are available
-// needed for dynamic menu
+// finds the backup devices and fills in g_Game.devices
+// loops over every libslinga device type, so a new libslinga device shows up
+// without changes here. Needed for the dynamic menus
 void queryBackupDevices(void)
 {
-    if(SKIP_DEVICE_CHECKS == 0)
-    {
-        g_Game.deviceInternalMemoryBackup = isBackupDeviceAvailable(JoInternalMemoryBackup);
-        g_Game.deviceCartridgeMemoryBackup = isBackupDeviceAvailable(JoCartridgeMemoryBackup);
-        g_Game.deviceExternalDeviceBackup = isBackupDeviceAvailable(JoExternalDeviceBackup);
-        g_Game.deviceActionReplayBackup = isBackupDeviceAvailable(ActionReplayBackup);
-        g_Game.deviceSatiatorBackup = isBackupDeviceAvailable(SatiatorBackup);
-        g_Game.deviceCdMemoryBackup = isBackupDeviceAvailable(CdMemoryBackup);        
-        g_Game.deviceModemBackup = isBackupDeviceAvailable(ModemBackup);
+    char* name = NULL;
+    bool present = false;
+    int result = 0;
 
-        if(g_Game.deviceExternalDeviceBackup == false)
+    memset(g_Game.devices, 0, sizeof(g_Game.devices));
+    g_Game.numDevices = 0;
+
+    for(int i = 0; i < MAX_DEVICE_TYPE; i++)
+    {
+        DEVICE_TYPE deviceType = (DEVICE_TYPE)i;
+        PDEVICE_ENTRY entry = NULL;
+
+        // SKIP_DEVICE_CHECKS lists every device compiled into libslinga
+        present = true;
+        if(SKIP_DEVICE_CHECKS == 0)
         {
-            g_Game.deviceSerialBackup = true;
+            present = isBackupDeviceAvailable(deviceType);
         }
 
-        // some Satiator users were reporting black screens at boot
-        // possibly related to MODE?
-        if(g_Game.deviceSatiatorBackup == false)
+        if(!present)
         {
-            g_Game.deviceModeBackup = isBackupDeviceAvailable(MODEBackup);
+            continue;
         }
 
-        // Satiator users are reporting hangs. Possibly related to VCD Card detection
-        // in Satiator
-        if(g_Game.deviceSatiatorBackup == false)
+        // a device that isn't compiled into libslinga has no name, skip it
+        result = getBackupDeviceName(deviceType, &name);
+        if(result != 0)
         {
-            g_Game.deviceVCDCardBackup = isBackupDeviceAvailable(VCDCardBackup);
-        }        
-    }
-    else
-    {
-        g_Game.deviceInternalMemoryBackup = true;
-        g_Game.deviceCartridgeMemoryBackup = true;
-        g_Game.deviceExternalDeviceBackup = true;
-        g_Game.deviceActionReplayBackup = true;
-#ifdef SGC_WITH_SATIATOR
-        g_Game.deviceSatiatorBackup = true;
-#endif
-        g_Game.deviceCdMemoryBackup = true;
-#ifdef SGC_WITH_MODE
-        g_Game.deviceModeBackup = true;
-#endif
-        g_Game.deviceVCDCardBackup = true;
-        g_Game.deviceSerialBackup = true;
-        g_Game.deviceModemBackup = true;
+            continue;
+        }
+
+        entry = &g_Game.devices[g_Game.numDevices];
+        entry->deviceType = deviceType;
+        entry->name = name;
+        entry->writeable = isBackupDeviceWriteable(deviceType);
+        g_Game.numDevices++;
     }
 
     return;
+}
+
+// returns the device entry for deviceType, NULL if it wasn't found at boot
+PDEVICE_ENTRY getDeviceEntry(DEVICE_TYPE deviceType)
+{
+    for(unsigned int i = 0; i < g_Game.numDevices; i++)
+    {
+        if(g_Game.devices[i].deviceType == deviceType)
+        {
+            return &g_Game.devices[i];
+        }
+    }
+
+    return NULL;
+}
+
+// returns true if any device found at boot can be formatted
+// (writeable, and not RAM: RAM is only used for memory dumps)
+bool anyDeviceFormattable(void)
+{
+    for(unsigned int i = 0; i < g_Game.numDevices; i++)
+    {
+        if(g_Game.devices[i].writeable && g_Game.devices[i].deviceType != DEVICE_RAM)
+        {
+            return true;
+        }
+    }
+
+    return false;
 }
 
 // helper for transitioning between program states
@@ -246,7 +267,7 @@ void transitionToState(int newState)
             g_Game.numStateOptions = SAVES_NUM_OPTIONS;
             g_Game.md5Calculated = false;
             g_Game.operationStatus = OPERATION_UNINIT;
-            g_Game.numStateOptions = initMenuOptions(STATE_DISPLAY_SAVE);
+            g_Game.numStateOptions = initMenuOptions(newState);
             break;
 
         case STATE_FORMAT:
@@ -347,13 +368,34 @@ int pushState(int newState)
     return 0;
 }
 
+// adds an option to g_Game.menuOptions
+// numMenuOptions is the count so far and is incremented on success
+static void addMenuOption(unsigned int* numMenuOptions, const char* text, unsigned int option, DEVICE_TYPE deviceType)
+{
+    PMENUOPTIONS menuOption = NULL;
+
+    if(*numMenuOptions >= MAX_MENU_OPTIONS)
+    {
+        sgc_core_error("Too many menu options!!");
+        return;
+    }
+
+    menuOption = &g_Game.menuOptions[*numMenuOptions];
+    snprintf(menuOption->optionText, sizeof(menuOption->optionText), "%s", text);
+    menuOption->option = option;
+    menuOption->deviceType = deviceType;
+    (*numMenuOptions)++;
+}
+
 // initialize the menu for the specified state
-// the dynamic menu should only show options that make sense for the user
-// ex. hide Satiator for non-Satiator users etc
+// the dynamic menu only shows devices found at boot (g_Game.devices),
+// and only offers writing to devices libslinga reports as writeable
 // returns the number of options on success
 unsigned int initMenuOptions(int newState)
 {
     unsigned int numMenuOptions = 0;
+    PDEVICE_ENTRY ram = NULL;
+    bool formattable = false;
 
     memset(&g_Game.menuOptions, 0, sizeof(g_Game.menuOptions));
     g_Game.numMenuOptions = 0;
@@ -362,212 +404,91 @@ unsigned int initMenuOptions(int newState)
     {
         case STATE_MAIN:
         {
-            // only show main menu options for devices that have been detected
-            if(g_Game.deviceInternalMemoryBackup == true)
+            // one entry per device found, named by libslinga
+            // RAM is the exception: it's only used for memory dumps, see below
+            for(unsigned int i = 0; i < g_Game.numDevices; i++)
             {
-                g_Game.menuOptions[numMenuOptions].optionText = "Internal Memory";
-                g_Game.menuOptions[numMenuOptions].option = MAIN_OPTION_INTERNAL;
-                numMenuOptions++;
+                PDEVICE_ENTRY entry = &g_Game.devices[i];
+
+                if(entry->deviceType == DEVICE_RAM)
+                {
+                    continue;
+                }
+
+                addMenuOption(&numMenuOptions, entry->name, MAIN_OPTION_DEVICE, entry->deviceType);
             }
 
-            if(g_Game.deviceCartridgeMemoryBackup == true)
+            // RAM: the memory dump screen instead of a save list
+            ram = getDeviceEntry(DEVICE_RAM);
+            if(ram)
             {
-                g_Game.menuOptions[numMenuOptions].optionText = "Cartridge Memory";
-                g_Game.menuOptions[numMenuOptions].option = MAIN_OPTION_CARTRIDGE;
-                numMenuOptions++;
+                addMenuOption(&numMenuOptions, "Dump Memory", MAIN_OPTION_DUMP_MEMORY, DEVICE_RAM);
             }
 
-            if(g_Game.deviceExternalDeviceBackup == true)
+            formattable = anyDeviceFormattable();
+            if(formattable)
             {
-                g_Game.menuOptions[numMenuOptions].optionText = "External Device (Floppy)";
-                g_Game.menuOptions[numMenuOptions].option = MAIN_OPTION_EXTERNAL;
-                numMenuOptions++;
+                addMenuOption(&numMenuOptions, "Format Device", MAIN_OPTION_FORMAT, DEVICE_INTERNAL);
             }
 
-            if(g_Game.deviceActionReplayBackup == true)
-            {
-                g_Game.menuOptions[numMenuOptions].optionText = "Action Replay (Read-Only)";
-                g_Game.menuOptions[numMenuOptions].option = MAIN_OPTION_ACTION_REPLAY;
-                numMenuOptions++;
-            }
-
-            if(g_Game.deviceSatiatorBackup == true)
-            {
-                g_Game.menuOptions[numMenuOptions].optionText = "Satiator";
-                g_Game.menuOptions[numMenuOptions].option = MAIN_OPTION_SATIATOR;
-                numMenuOptions++;
-            }
-
-            if (g_Game.deviceModeBackup == true)
-            {
-                g_Game.menuOptions[numMenuOptions].optionText = "MODE";
-                g_Game.menuOptions[numMenuOptions].option = MAIN_OPTION_MODE;
-                numMenuOptions++;
-            }
-
-            if(g_Game.deviceSerialBackup == true)
-            {
-                g_Game.menuOptions[numMenuOptions].optionText = "Serial Link";
-                g_Game.menuOptions[numMenuOptions].option = MAIN_OPTION_SERIAL;
-                numMenuOptions++;
-            }
-
-            if(g_Game.deviceModemBackup == true)
-            {
-                g_Game.menuOptions[numMenuOptions].optionText = "Modem";
-                g_Game.menuOptions[numMenuOptions].option = MAIN_OPTION_MODEM;
-                numMenuOptions++;
-            }
-
-            if(g_Game.deviceCdMemoryBackup == true)
-            {
-                g_Game.menuOptions[numMenuOptions].optionText = "CD File System";
-                g_Game.menuOptions[numMenuOptions].option = MAIN_OPTION_CD;
-                numMenuOptions++;
-            }
-
-            if(g_Game.deviceVCDCardBackup == true)
-            {
-                g_Game.menuOptions[numMenuOptions].optionText = "VCD Card";
-                g_Game.menuOptions[numMenuOptions].option = MAIN_OPTION_VCD_CARD;
-                numMenuOptions++;
-            }
-
-            g_Game.menuOptions[numMenuOptions].optionText = "Dump Memory";
-            g_Game.menuOptions[numMenuOptions].option = MAIN_OPTION_DUMP_MEMORY;
-            numMenuOptions++;
-
-            if(g_Game.deviceInternalMemoryBackup == true)
-            {
-                g_Game.menuOptions[numMenuOptions].optionText = "Format Device";
-                g_Game.menuOptions[numMenuOptions].option = MAIN_OPTION_FORMAT;
-                numMenuOptions++;
-            }
-
-            g_Game.menuOptions[numMenuOptions].optionText = "Save Collect Project";
-            g_Game.menuOptions[numMenuOptions].option = MAIN_OPTION_COLLECT;
-            numMenuOptions++;
-
-            g_Game.menuOptions[numMenuOptions].optionText = "Credits";
-            g_Game.menuOptions[numMenuOptions].option = MAIN_OPTION_CREDITS;
-            numMenuOptions++;
-
-            g_Game.menuOptions[numMenuOptions].optionText = "Exit to CD Player";
-            g_Game.menuOptions[numMenuOptions].option = MAIN_OPTION_EXIT;
-            numMenuOptions++;
-
-            if(g_Game.deviceSatiatorBackup == true)
-            {
-                g_Game.menuOptions[numMenuOptions].optionText = "Exit to Satiator";
-                g_Game.menuOptions[numMenuOptions].option = MAIN_OPTION_EXIT_SATIATOR;
-                numMenuOptions++;
-            }
-
-            g_Game.menuOptions[numMenuOptions].optionText = "Reboot";
-            g_Game.menuOptions[numMenuOptions].option = MAIN_OPTION_REBOOT;
-            numMenuOptions++;
-
+            addMenuOption(&numMenuOptions, "Save Collect Project", MAIN_OPTION_COLLECT, DEVICE_INTERNAL);
+            addMenuOption(&numMenuOptions, "Credits", MAIN_OPTION_CREDITS, DEVICE_INTERNAL);
+            addMenuOption(&numMenuOptions, "Exit to CD Player", MAIN_OPTION_EXIT, DEVICE_INTERNAL);
+            addMenuOption(&numMenuOptions, "Reboot", MAIN_OPTION_REBOOT, DEVICE_INTERNAL);
             break;
         }
 
         case STATE_DISPLAY_SAVE:
+        case STATE_DISPLAY_MEMORY:
         {
-            // only show display save menu options for devices that have been detected
-            // don't allow user to copy file back to same device
-            // don't allow user to delete CD save
-            if(g_Game.deviceInternalMemoryBackup == true && g_Game.backupDevice != JoInternalMemoryBackup)
-            {
-                g_Game.menuOptions[numMenuOptions].optionText = "Copy to Internal Memory";
-                g_Game.menuOptions[numMenuOptions].option = SAVE_OPTION_INTERNAL;
-                numMenuOptions++;
-            }
+            PDEVICE_ENTRY source = NULL;
 
-            if(g_Game.deviceCartridgeMemoryBackup == true && g_Game.backupDevice != JoCartridgeMemoryBackup)
+            // copy to every writeable device except the one the save came from
+            // RAM is never a destination (writing to memory is a separate option)
+            for(unsigned int i = 0; i < g_Game.numDevices; i++)
             {
-                g_Game.menuOptions[numMenuOptions].optionText = "Copy to Cartridge Memory";
-                g_Game.menuOptions[numMenuOptions].option = SAVE_OPTION_CARTRIDGE;
-                numMenuOptions++;
-            }
+                PDEVICE_ENTRY entry = &g_Game.devices[i];
+                char text[MAX_MENU_OPTION_TEXT] = {0};
 
-            if(g_Game.deviceExternalDeviceBackup == true && g_Game.backupDevice != JoExternalDeviceBackup)
-            {
-                g_Game.menuOptions[numMenuOptions].optionText = "Copy to External Device (Floppy)";
-                g_Game.menuOptions[numMenuOptions].option = SAVE_OPTION_EXTERNAL;
-                numMenuOptions++;
-            }
+                if(!entry->writeable || entry->deviceType == DEVICE_RAM || entry->deviceType == g_Game.backupDevice)
+                {
+                    continue;
+                }
 
-            if(g_Game.deviceSatiatorBackup == true && g_Game.backupDevice != SatiatorBackup)
-            {
-                g_Game.menuOptions[numMenuOptions].optionText = "Copy to Satiator";
-                g_Game.menuOptions[numMenuOptions].option = SAVE_OPTION_SATIATOR;
-                numMenuOptions++;
-            }
-
-            if (g_Game.deviceModeBackup == true && g_Game.backupDevice != MODEBackup)
-            {
-                g_Game.menuOptions[numMenuOptions].optionText = "Copy to MODE";
-                g_Game.menuOptions[numMenuOptions].option = SAVE_OPTION_MODE;
-                numMenuOptions++;
-            }
-
-            if (g_Game.deviceSerialBackup == true && g_Game.backupDevice != SerialBackup)
-            {
-                g_Game.menuOptions[numMenuOptions].optionText = "Copy to Serial Link";
-                g_Game.menuOptions[numMenuOptions].option = SAVE_OPTION_SERIAL;
-                numMenuOptions++;
-            }
-
-            if (g_Game.deviceModemBackup == true && g_Game.backupDevice != ModemBackup)
-            {
-                g_Game.menuOptions[numMenuOptions].optionText = "Copy to Modem";
-                g_Game.menuOptions[numMenuOptions].option = SAVE_OPTION_MODEM;
-                numMenuOptions++;
+                snprintf(text, sizeof(text), "Copy to %s", entry->name);
+                addMenuOption(&numMenuOptions, text, SAVE_OPTION_COPY, entry->deviceType);
             }
 
             // TODO: temporarily disable write to memory option
-            //g_Game.menuOptions[numMenuOptions].optionText = "Write to Memory";
-            //g_Game.menuOptions[numMenuOptions].option = SAVE_OPTION_WRITE_MEMORY;
-            //numMenuOptions++;
+            //addMenuOption(&numMenuOptions, "Write to Memory", SAVE_OPTION_WRITE_MEMORY, DEVICE_RAM);
 
-            // delete only if writeable medium
-            if(isBackupDeviceWriteable(g_Game.backupDevice))
+            // delete only from a writeable device, and never a memory dump
+            source = getDeviceEntry(g_Game.backupDevice);
+            if(newState == STATE_DISPLAY_SAVE && source && source->writeable)
             {
-                g_Game.menuOptions[numMenuOptions].optionText = "Delete Save";
-                g_Game.menuOptions[numMenuOptions].option = SAVE_OPTION_DELETE;
-                numMenuOptions++;
+                addMenuOption(&numMenuOptions, "Delete Save", SAVE_OPTION_DELETE, g_Game.backupDevice);
             }
 
-            // back out
-            g_Game.menuOptions[numMenuOptions].optionText = "Back";
-            g_Game.menuOptions[numMenuOptions].option = SAVE_OPTION_BACK;
-            numMenuOptions++;
-
+            addMenuOption(&numMenuOptions, "Back", SAVE_OPTION_BACK, g_Game.backupDevice);
             break;
         }
 
         case STATE_FORMAT:
-            // only show format menu options for devices that have been detected
-            if(g_Game.deviceInternalMemoryBackup == true)
+        {
+            // every writeable device except RAM
+            for(unsigned int i = 0; i < g_Game.numDevices; i++)
             {
-                g_Game.menuOptions[numMenuOptions].optionText = "Internal Memory";
-                g_Game.menuOptions[numMenuOptions].option = MAIN_OPTION_INTERNAL;
-                numMenuOptions++;
-            }
+                PDEVICE_ENTRY entry = &g_Game.devices[i];
 
-            if(g_Game.deviceCartridgeMemoryBackup == true)
-            {
-                g_Game.menuOptions[numMenuOptions].optionText = "Cartridge Memory";
-                g_Game.menuOptions[numMenuOptions].option = MAIN_OPTION_CARTRIDGE;
-                numMenuOptions++;
-            }
+                if(!entry->writeable || entry->deviceType == DEVICE_RAM)
+                {
+                    continue;
+                }
 
-            if(g_Game.deviceExternalDeviceBackup == true)
-            {
-                g_Game.menuOptions[numMenuOptions].optionText = "External Device (Floppy)";
-                g_Game.menuOptions[numMenuOptions].option = MAIN_OPTION_EXTERNAL;
-                numMenuOptions++;
+                addMenuOption(&numMenuOptions, entry->name, MAIN_OPTION_DEVICE, entry->deviceType);
             }
             break;
+        }
 
         default:
             sgc_core_error("%d is an invalid current state!!", g_Game.state);
@@ -579,18 +500,18 @@ unsigned int initMenuOptions(int newState)
     return numMenuOptions;
 }
 
-// helper function to take the cursor index and return the value
-// of the menu option
-unsigned int getMenuOptionByIndex(unsigned int index)
+// helper function to take the cursor index and return the menu option
+// returns NULL on an invalid index
+PMENUOPTIONS getMenuOptionByIndex(unsigned int index)
 {
     if(index >= g_Game.numMenuOptions)
     {
         sgc_core_error("Invalid index %d for menu options (%d)!!", index, g_Game.numMenuOptions);
         resetState();
-        return -1;
+        return NULL;
     }
 
-    return g_Game.menuOptions[index].option;
+    return &g_Game.menuOptions[index];
 }
 
 // draws the main option screen
@@ -613,7 +534,7 @@ void main_draw(void)
     // options
     for(unsigned int i = 0; i < g_Game.numMenuOptions; i++)
     {
-        jo_printf(OPTIONS_X, OPTIONS_Y + i, g_Game.menuOptions[i].optionText);
+        jo_printf(OPTIONS_X, OPTIONS_Y + i, "%s", g_Game.menuOptions[i].optionText);
     }
 
     // cursor
@@ -733,7 +654,7 @@ void moveCursor(int* curCursorOffset, bool savesPage)
 // handles input on the main screen
 void main_input(void)
 {
-    unsigned int option;
+    PMENUOPTIONS menuOption = NULL;
 
     if(g_Game.state != STATE_MAIN)
     {
@@ -749,67 +670,17 @@ void main_input(void)
         {
             g_Game.input.pressedStartAC = true;
 
-            option = getMenuOptionByIndex(g_Game.cursorOffset);
-
-            switch(option)
+            menuOption = getMenuOptionByIndex(g_Game.cursorOffset);
+            if(!menuOption)
             {
-                case MAIN_OPTION_INTERNAL:
+                return;
+            }
+
+            switch(menuOption->option)
+            {
+                case MAIN_OPTION_DEVICE:
                 {
-                    g_Game.backupDevice = JoInternalMemoryBackup;
-                    transitionToState(STATE_LIST_SAVES);
-                    return;
-                }
-                case MAIN_OPTION_CARTRIDGE:
-                {
-                    g_Game.backupDevice = JoCartridgeMemoryBackup;
-                    transitionToState(STATE_LIST_SAVES);
-                    return;
-                }
-                case MAIN_OPTION_EXTERNAL:
-                {
-                    g_Game.backupDevice = JoExternalDeviceBackup;
-                    transitionToState(STATE_LIST_SAVES);
-                    return;
-                }
-                case MAIN_OPTION_ACTION_REPLAY:
-                {
-                    g_Game.backupDevice = ActionReplayBackup;
-                    transitionToState(STATE_LIST_SAVES);
-                    return;
-                }
-                case MAIN_OPTION_SATIATOR:
-                {
-                    g_Game.backupDevice = SatiatorBackup;
-                    transitionToState(STATE_LIST_SAVES);
-                    return;
-                }
-                case MAIN_OPTION_MODE:
-                {
-                    g_Game.backupDevice = MODEBackup;
-                    transitionToState(STATE_LIST_SAVES);
-                    return;
-                }
-                case MAIN_OPTION_CD:
-                {
-                    g_Game.backupDevice = CdMemoryBackup;
-                    transitionToState(STATE_LIST_SAVES);
-                    return;
-                }
-                case MAIN_OPTION_VCD_CARD:
-                {
-                    g_Game.backupDevice = VCDCardBackup;
-                    transitionToState(STATE_LIST_SAVES);
-                    return;
-                }
-                case MAIN_OPTION_SERIAL:
-                {
-                    g_Game.backupDevice = SerialBackup;
-                    transitionToState(STATE_LIST_SAVES);
-                    return;
-                }
-                case MAIN_OPTION_MODEM:
-                {
-                    g_Game.backupDevice = ModemBackup;
+                    g_Game.backupDevice = menuOption->deviceType;
                     transitionToState(STATE_LIST_SAVES);
                     return;
                 }
@@ -820,7 +691,7 @@ void main_input(void)
                 }
                 case MAIN_OPTION_DUMP_MEMORY:
                 {
-                    g_Game.backupDevice = MemoryBackup;
+                    g_Game.backupDevice = DEVICE_RAM;
                     transitionToState(STATE_DUMP_MEMORY);
                     return;
                 }
@@ -837,13 +708,6 @@ void main_input(void)
                 case MAIN_OPTION_EXIT:
                 {
                     jo_core_exit_to_multiplayer();
-                    return;
-                }
-                case MAIN_OPTION_EXIT_SATIATOR:
-                {
-#ifdef SGC_WITH_SATIATOR
-                    satiatorReboot();
-#endif
                     return;
                 }
                 case MAIN_OPTION_REBOOT:
@@ -877,6 +741,9 @@ int compareSaveName (const void * a, const void * b)
     return strcmp(aSave->name, bSave->name);
 }
 
+// width of a save row on the list saves screen (the old blanking loop cleared 38 columns)
+#define SAVE_ROW_WIDTH 38
+
 // draws the list saves screen
 void listSaves_draw(void)
 {
@@ -903,42 +770,25 @@ void listSaves_draw(void)
 
         //g_Game.listSavesCursorOffset = 0;
 
-        // BUP devices
-        if(g_Game.backupDevice == JoInternalMemoryBackup ||
-            g_Game.backupDevice == JoCartridgeMemoryBackup ||
-            g_Game.backupDevice == JoExternalDeviceBackup ||
-            g_Game.backupDevice == CdMemoryBackup ||
-            g_Game.backupDevice == VCDCardBackup ||
-            g_Game.backupDevice == SatiatorBackup ||
-            g_Game.backupDevice == ActionReplayBackup ||
-            g_Game.backupDevice == MODEBackup)
+        // every device lists its saves through libslinga
+        jo_memset(g_Saves, 0, sizeof(g_Saves));
+        g_Game.listedSaves = true;
+
+        // read the saves meta data
+        count = listSaveFiles(g_Game.backupDevice, g_Saves, COUNTOF(g_Saves));
+        if(count >= 0)
         {
-            jo_memset(g_Saves, 0, sizeof(g_Saves));
-            g_Game.listedSaves = true;
+            // sort the saves here
+            qsort(g_Saves, count, sizeof(g_Saves[0]), compareSaveName);
 
-            // read the saves meta data
-            count = listSaveFiles(g_Game.backupDevice, g_Saves, COUNTOF(g_Saves));
-            if(count >= 0)
-            {
-
-                // sort the saves here
-                qsort(g_Saves, count, sizeof(g_Saves[0]), compareSaveName);
-
-                // update the count of saves
-                g_Game.numSaves = count;
-            }
-            else
-            {
-                // something went wrong
-                transitionToState(STATE_PREVIOUS);
-                return;
-            }
+            // update the count of saves
+            g_Game.numSaves = count;
         }
         else
         {
-            // TODO: I forgot why this was here >_<
-            g_Game.listedSaves = true;
-            g_Game.numSaves = 0;
+            // something went wrong
+            transitionToState(STATE_PREVIOUS);
+            return;
         }
     }
 
@@ -950,17 +800,24 @@ void listSaves_draw(void)
         // header
         jo_printf(OPTIONS_X, OPTIONS_Y, "%-11s  %-10s  %6s", "Save Name", "Comment", "Bytes");
 
-        // zero out the save print fields otherwise we will have stale data on the screen
-        // when we go to other pages
-        for(i = 0; i < MAX_SAVES_PER_PAGE; i++)
+        // Print each row of the page exactly once, padded to the full width, and blank rows past the
+        // end of the list. Don't blank all rows and then reprint them: the new Jo Engine queues text
+        // and can write part of a frame's text straight to the screen, so a blank-then-reprint row can
+        // stay blank or flicker (see the notes, "Known issue: save list flickers").
+        for(j = 0, i = (g_Game.listSavesCursorOffset / MAX_SAVES_PER_PAGE) * MAX_SAVES_PER_PAGE; j < MAX_SAVES_PER_PAGE; i++, j++)
         {
-            jo_printf(OPTIONS_X, OPTIONS_Y + i  + 1, "                                      ");
-        }
+            char row[SAVE_ROW_WIDTH + 1];
 
-        // print up to MAX_SAVES_PER_PAGE saves on the screen
-        for(i = (g_Game.listSavesCursorOffset / MAX_SAVES_PER_PAGE) * MAX_SAVES_PER_PAGE, j = 0; i < g_Game.numSaves && j < MAX_SAVES_PER_PAGE; i++, j++)
-        {
-            jo_printf(OPTIONS_X, OPTIONS_Y + (i % MAX_SAVES_PER_PAGE) + 1, "%-11s  %-10s  %6d", g_Saves[i].name, g_Saves[i].comment, g_Saves[i].datasize);
+            if(i < g_Game.numSaves)
+            {
+                jo_snprintf(row, sizeof(row), "%-11s  %-10s  %6d", g_Saves[i].name, g_Saves[i].comment, g_Saves[i].datasize);
+            }
+            else
+            {
+                row[0] = '\0';
+            }
+
+            jo_printf(OPTIONS_X, OPTIONS_Y + j + 1, "%-*s", SAVE_ROW_WIDTH, row);
         }
 
         g_Game.numStateOptions = g_Game.numSaves;
@@ -1086,19 +943,8 @@ void displaySave_draw(void)
         if(g_Game.state == STATE_DISPLAY_SAVE)
         {
 
-            if(g_Game.backupDevice == JoInternalMemoryBackup ||
-                g_Game.backupDevice == JoCartridgeMemoryBackup ||
-                g_Game.backupDevice == JoExternalDeviceBackup ||
-                g_Game.backupDevice == ActionReplayBackup )
-            {
-                // BUGBUG: sloppy bug fix. saveFilename includes the .BUP header which internal devices don't used
-                // Jo Engine was ignoring the ".BUP" if the filename was too long
-                result = readSaveFile(g_Game.backupDevice, g_Game.saveName, (unsigned char*)g_Game.saveBupHeader, g_Game.saveFileSize + sizeof(BUP_HEADER));
-            }
-            else
-            {
-                result = readSaveFile(g_Game.backupDevice, g_Game.saveFilename, (unsigned char*)g_Game.saveBupHeader, g_Game.saveFileSize + sizeof(BUP_HEADER));
-            }
+            // read by the filename the device listed; every device finds the save by it
+            result = readSaveFile(g_Game.backupDevice, g_Game.saveFilename, (unsigned char*)g_Game.saveBupHeader, g_Game.saveFileSize + sizeof(BUP_HEADER));
 
             if(result != 0)
             {
@@ -1149,7 +995,7 @@ void displaySave_draw(void)
     // options
     for(unsigned int i = 0; i < g_Game.numMenuOptions; i++)
     {
-        jo_printf(OPTIONS_X, SAVES_Y + i, g_Game.menuOptions[i].optionText);
+        jo_printf(OPTIONS_X, SAVES_Y + i, "%s", g_Game.menuOptions[i].optionText);
         y++; // spacing for the error messages
     }
 
@@ -1183,7 +1029,7 @@ void displaySave_draw(void)
 void displaySave_input(void)
 {
     int result = 0;
-    unsigned int option = 0;
+    PMENUOPTIONS menuOption = NULL;
     unsigned char* saveFileData = NULL;
     unsigned int saveFileSize = 0;
 
@@ -1212,83 +1058,20 @@ void displaySave_input(void)
         {
             g_Game.input.pressedStartAC = true;
             {
-                option = getMenuOptionByIndex(g_Game.cursorOffset);
-
-                switch(option)
+                menuOption = getMenuOptionByIndex(g_Game.cursorOffset);
+                if(!menuOption)
                 {
-                    case SAVE_OPTION_INTERNAL:
+                    return;
+                }
+
+                switch(menuOption->option)
+                {
+                    case SAVE_OPTION_COPY:
                     {
-                        result = writeSaveFile(JoInternalMemoryBackup, g_Game.saveName, saveFileData, saveFileSize);
-                        if(result != 0)
-                        {
-                            g_Game.operationStatus = OPERATION_FAIL;
-                            return;
-                        }
-                        g_Game.operationStatus = OPERATION_SUCCESS;
-                        return;
-                    }
-                    case SAVE_OPTION_CARTRIDGE:
-                    {
-                        result = writeSaveFile(JoCartridgeMemoryBackup, g_Game.saveName, saveFileData, saveFileSize);
-                        if(result != 0)
-                        {
-                            g_Game.operationStatus = OPERATION_FAIL;
-                            return;
-                        }
-                        g_Game.operationStatus = OPERATION_SUCCESS;
-                        return;
-                    }
-                    case SAVE_OPTION_EXTERNAL:
-                    {
-                        result = writeSaveFile(JoExternalDeviceBackup, g_Game.saveName, saveFileData, saveFileSize);
-                        if(result != 0)
-                        {
-                            g_Game.operationStatus = OPERATION_FAIL;
-                            return;
-                        }
-                        g_Game.operationStatus = OPERATION_SUCCESS;
-                        return;
-                    }
-                    case SAVE_OPTION_SATIATOR:
-                    {
-                        result = writeSaveFile(SatiatorBackup, g_Game.saveFilename, saveFileData, saveFileSize);
-                        if(result != 0)
-                        {
-                            g_Game.operationStatus = OPERATION_FAIL;
-                            return;
-                        }
-                        g_Game.operationStatus = OPERATION_SUCCESS;
-                        return;
-                    }
-                    case SAVE_OPTION_MODE:
-                    {
+                        // the menu only lists writeable devices
                         jo_printf(OPTIONS_X, SAVES_Y + g_Game.numMenuOptions + 2, "Operation in progress....        ");
-                        result = writeSaveFile(MODEBackup, g_Game.saveFilename, saveFileData, saveFileSize);
-                        if (result != 0)
-                        {
-                            g_Game.operationStatus = OPERATION_FAIL;
-                            return;
-                        }
-                        g_Game.operationStatus = OPERATION_SUCCESS;
-                        return;
-                    }
-                    case SAVE_OPTION_SERIAL:
-                    {
-                        jo_printf(OPTIONS_X, SAVES_Y + g_Game.numMenuOptions + 2, "Operation in progress....        ");
-                        result = writeSaveFile(SerialBackup, g_Game.saveFilename, saveFileData, saveFileSize);
-                        if (result != 0)
-                        {
-                            g_Game.operationStatus = OPERATION_FAIL;
-                            return;
-                        }
-                        g_Game.operationStatus = OPERATION_SUCCESS;
-                        return;
-                    }
-                    case SAVE_OPTION_MODEM:
-                    {
-                        jo_printf(OPTIONS_X, SAVES_Y + g_Game.numMenuOptions + 2, "Operation in progress....        ");
-                        result = writeSaveFile(ModemBackup, g_Game.saveFilename, saveFileData, saveFileSize);
-                        if (result != 0)
+                        result = writeSaveFile(menuOption->deviceType, g_Game.saveName, saveFileData, saveFileSize);
+                        if(result != 0)
                         {
                             g_Game.operationStatus = OPERATION_FAIL;
                             return;
@@ -1374,7 +1157,7 @@ void format_draw(void)
     // options
     for(unsigned int i = 0; i < g_Game.numMenuOptions; i++)
     {
-        jo_printf(OPTIONS_X, OPTIONS_Y + i, g_Game.menuOptions[i].optionText);
+        jo_printf(OPTIONS_X, OPTIONS_Y + i, "%s", g_Game.menuOptions[i].optionText);
         y++; // spacing for the error messages
     }
 
@@ -1387,7 +1170,7 @@ void format_draw(void)
 // handles input on the format screen
 void format_input(void)
 {
-    unsigned int option = 0;
+    PMENUOPTIONS menuOption = NULL;
 
     if(g_Game.state != STATE_FORMAT)
     {
@@ -1403,29 +1186,16 @@ void format_input(void)
         {
             g_Game.input.pressedStartAC = true;
 
-            option = getMenuOptionByIndex(g_Game.cursorOffset);
-
-            switch(option)
+            menuOption = getMenuOptionByIndex(g_Game.cursorOffset);
+            if(!menuOption)
             {
-                case MAIN_OPTION_INTERNAL:
-                {
-                    g_Game.backupDevice = JoInternalMemoryBackup;
-                    transitionToState(STATE_FORMAT_VERIFY);
-                    return;
-                }
-                case MAIN_OPTION_CARTRIDGE:
-                {
-                    g_Game.backupDevice = JoCartridgeMemoryBackup;
-                    transitionToState(STATE_FORMAT_VERIFY);
-                    return;
-                }
-                case MAIN_OPTION_EXTERNAL:
-                {
-                    g_Game.backupDevice = JoExternalDeviceBackup;
-                    transitionToState(STATE_FORMAT_VERIFY);
-                    return;
-                }
+                return;
             }
+
+            // the menu only lists writeable devices
+            g_Game.backupDevice = menuOption->deviceType;
+            transitionToState(STATE_FORMAT_VERIFY);
+            return;
         }
     }
     else
@@ -1823,6 +1593,7 @@ void dumpMemory_input(void)
             {
                 // set globals based on the memory address and size being copied
                 snprintf(g_Game.saveFilename, MAX_SAVE_FILENAME, "%08X.DM", g_Game.dumpMemoryAddress);
+                snprintf(g_Game.saveName, MAX_SAVE_FILENAME, "%08X.DM", g_Game.dumpMemoryAddress); // copies are written by save name
                 g_Game.saveFileSize = g_Game.dumpMemorySize;
 
                 transitionToState(STATE_DISPLAY_MEMORY);

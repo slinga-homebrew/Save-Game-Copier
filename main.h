@@ -28,10 +28,12 @@
 ** SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 */
 #pragma once
+#include <stdbool.h>
 #include "bup_header.h"
+#include "libslinga/devices/devices.h" // DEVICE_TYPE
 
 // program version, keep this length to avoid having to resize strings
-#define VERSION "3.7.1"
+#define VERSION "4.0.0"
 
 // program states
 #define STATE_UNINITIALIZED      0
@@ -50,35 +52,19 @@
 #define MAX_STATES              16 // how many states to record
 
 // option selected on the main screen
-#define MAIN_OPTION_INTERNAL      0
-#define MAIN_OPTION_CARTRIDGE     1
-#define MAIN_OPTION_EXTERNAL      2
-#define MAIN_OPTION_SATIATOR      3
-#define MAIN_OPTION_MODE          4
-#define MAIN_OPTION_CD            5
-#define MAIN_OPTION_VCD_CARD      6
-#define MAIN_OPTION_DUMP_MEMORY   7
-#define MAIN_OPTION_FORMAT        8
-#define MAIN_OPTION_COLLECT       9
-#define MAIN_OPTION_CREDITS       10
-#define MAIN_OPTION_EXIT          11
-#define MAIN_OPTION_REBOOT        12
-#define MAIN_OPTION_EXIT_SATIATOR 13
-#define MAIN_OPTION_ACTION_REPLAY 14
-#define MAIN_OPTION_SERIAL        15
-#define MAIN_OPTION_MODEM         16
+#define MAIN_OPTION_DEVICE        0 // a backup device, see MENUOPTIONS.deviceType
+#define MAIN_OPTION_DUMP_MEMORY   1
+#define MAIN_OPTION_FORMAT        2
+#define MAIN_OPTION_COLLECT       3
+#define MAIN_OPTION_CREDITS       4
+#define MAIN_OPTION_EXIT          5
+#define MAIN_OPTION_REBOOT        6
 
-
-#define SAVE_OPTION_INTERNAL     0
-#define SAVE_OPTION_CARTRIDGE    1
-#define SAVE_OPTION_EXTERNAL     2
-#define SAVE_OPTION_SATIATOR     3
-#define SAVE_OPTION_WRITE_MEMORY 4
-#define SAVE_OPTION_DELETE       5
-#define SAVE_OPTION_MODE         6
-#define SAVE_OPTION_SERIAL       7
-#define SAVE_OPTION_MODEM        8
-#define SAVE_OPTION_BACK         9
+// option selected on the display save screen
+#define SAVE_OPTION_COPY         0 // copy to the device in MENUOPTIONS.deviceType
+#define SAVE_OPTION_WRITE_MEMORY 1
+#define SAVE_OPTION_DELETE       2
+#define SAVE_OPTION_BACK         3
 
 #define VERIFY_YES               0
 #define VERIFY_NO                1
@@ -128,6 +114,7 @@
 #define SKIP_DEVICE_CHECKS      0
 
 #define MAX_MENU_OPTIONS        20
+#define MAX_MENU_OPTION_TEXT    36 // fits "Copy to " plus a device name on the screen
 
 // records whether or not an input has been pressed that frame
 typedef struct _INPUTCACHE
@@ -145,9 +132,18 @@ typedef struct _INPUTCACHE
 // dynamic menu options
 typedef struct _MENUOPTIONS
 {
-    char* optionText; // what to print to the user
+    char optionText[MAX_MENU_OPTION_TEXT]; // what to print to the user
     unsigned int option; // value of the option, used to detect which option was selected
+    DEVICE_TYPE deviceType; // device for MAIN_OPTION_DEVICE, SAVE_OPTION_COPY and the format screen
 } MENUOPTIONS, *PMENUOPTIONS;
+
+// a backup device found at boot
+typedef struct _DEVICE_ENTRY
+{
+    DEVICE_TYPE deviceType;
+    char* name; // from libslinga
+    bool writeable; // from libslinga, checked once at boot
+} DEVICE_ENTRY, *PDEVICE_ENTRY;
 
 typedef struct _GAME
 {
@@ -170,21 +166,13 @@ typedef struct _GAME
     int cursorOffset;
     int listSavesCursorOffset;
 
-    jo_backup_device backupDevice; // JoInternalMemoryBackup, JoCartridgeMemoryBackup, JoExternalDeviceBackup
+    DEVICE_TYPE backupDevice; // device being listed, copied from or formatted. DEVICE_RAM for memory dumps
     char* backupDeviceName;
 
-    // flags for whether or not we found the specified backup device
-    // this will help with our dynamic menu
-    bool deviceInternalMemoryBackup;
-    bool deviceCartridgeMemoryBackup;
-    bool deviceExternalDeviceBackup;
-    bool deviceActionReplayBackup;
-    bool deviceSatiatorBackup;
-    bool deviceCdMemoryBackup;
-	bool deviceModeBackup;
-    bool deviceVCDCardBackup;
-    bool deviceSerialBackup;
-    bool deviceModemBackup;
+    // backup devices found at boot, in libslinga's DEVICE_TYPE order
+    // this drives the dynamic menus
+    DEVICE_ENTRY devices[MAX_DEVICE_TYPE];
+    unsigned int numDevices;
 
     bool listedSaves; // set to true if we already queried the saves from the backup device
 
@@ -224,6 +212,8 @@ void moveCursor(int* cursorOffset, bool savesPage);
 void moveDigitCursor(void);
 void adjustHexValue(unsigned int* value, unsigned int digit, bool add);
 void queryBackupDevices(void);
+PDEVICE_ENTRY getDeviceEntry(DEVICE_TYPE deviceType);
+bool anyDeviceFormattable(void);
 
 // menu options helpers
 unsigned int initMenuOptions(int newState);
